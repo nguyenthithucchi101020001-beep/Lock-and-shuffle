@@ -3,7 +3,9 @@ import { AlertCircle, Clock, Delete, KeyRound, Lock, RefreshCw, SlidersHorizonta
 import type { DriftPreferences } from '../types';
 import { formatOffsetPx } from '../utils/security';
 
-const WALLPAPER_SRC = '/src/assets/images/frosted_glass_wallpaper_1797734793784.jpg';
+import wallpaperSrc from '../assets/images/frosted_glass_wallpaper_1797734793784.jpg';
+
+const WALLPAPER_SRC = wallpaperSrc;
 
 interface LockScreenProps {
   keypadOrder: readonly number[];
