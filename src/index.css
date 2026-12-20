@@ -1,0 +1,140 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: #f2f5f9;
+  --color-ink: #0f172a;
+  --color-ink-secondary: #475569;
+  --color-ink-muted: #64748b;
+  --color-cobalt: #2563eb;
+  --color-cobalt-hover: #1d4ed8;
+  --color-danger: #dc2626;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    outline-color: var(--color-cobalt);
+  }
+}
+
+/* Soft alabaster light field behind the workspace */
+.drift-canvas-bg {
+  background-color: #f2f5f9;
+  background-image:
+    radial-gradient(65% 55% at 18% 12%, rgba(219, 234, 254, 0.72) 0%, rgba(242, 245, 249, 0) 68%),
+    radial-gradient(50% 45% at 86% 84%, rgba(226, 232, 240, 0.85) 0%, rgba(242, 245, 249, 0) 70%),
+    radial-gradient(40% 35% at 80% 10%, rgba(255, 255, 255, 0.9) 0%, rgba(242, 245, 249, 0) 70%);
+}
+
+/* Frosted glass surface panels */
+.frost-panel {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 12px 36px -12px rgba(15, 23, 42, 0.08),
+    0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.frost-key {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 6px 18px -8px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease;
+}
+
+.frost-key:hover {
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.frost-key:active {
+  background: rgba(255, 255, 255, 0.94);
+  transform: scale(0.95);
+}
+
+/* Flat stealth press mode: suppresses visual highlight/scale when camera-hardened mode is toggled on */
+.frost-key-stealth {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 6px 18px -8px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.frost-key-stealth:active,
+.frost-key-stealth:hover {
+  background: rgba(255, 255, 255, 0.62);
+  transform: none;
+}
+
+/* Phone screen wallpaper fallback mesh if image is unavailable */
+.wallpaper-fallback {
+  background:
+    linear-gradient(155deg, #f8fbff 0%, #e4eef9 42%, #eef4fa 70%, #dde7f3 100%);
+}
+
+@keyframes drift-shake {
+  0%, 100% { transform: translateX(0); }
+  18% { transform: translateX(-8px); }
+  36% { transform: translateX(7px); }
+  54% { transform: translateX(-5px); }
+  72% { transform: translateX(4px); }
+  88% { transform: translateX(-2px); }
+}
+
+@keyframes drift-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-drift-shake {
+  animation: drift-shake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-drift-fade-up {
+  animation: drift-fade-up 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-drift-shake,
+  .animate-drift-fade-up {
+    animation: none !important;
+  }
+
+  .frost-key,
+  .drift-shift-smooth {
+    transition: none !important;
+  }
+}
+
+.drift-shift-smooth {
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
