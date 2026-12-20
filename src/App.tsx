@@ -5,6 +5,7 @@ import { MiniVault } from './components/MiniVault';
 import { PinChangeModal } from './components/PinChangeModal';
 import { VaultItemModal } from './components/VaultItemModal';
 import type {
+  AutoLockSetting,
   DriftPreferences,
   KeypadMode,
   PersistedDriftState,
@@ -14,11 +15,14 @@ import type {
 } from './types';
 import {
   DEFAULT_DEMO_PIN,
-  PIN_LENGTH,
   STANDARD_KEYPAD_ORDER,
   computeVerticalOffset,
   countMovedKeys,
+  createInitialLockoutState,
   createPinCredential,
+  getLockoutRemainingMs,
+  recordFailedAttempt,
+  shouldAutoLock,
   shuffleDigits,
   verifyPin,
 } from './utils/security';
@@ -35,13 +39,13 @@ function generateSessionLayout(
   previousOrder?: readonly number[],
   previousOffsetPx?: number,
 ): { order: number[]; offsetPx: number; movedCount: number } {
-  const order =
-    prefs.keypadMode === 'randomized'
-      ? shuffleDigits(previousOrder)
-      : [...STANDARD_KEYPAD_ORDER];
+  const useRandomized = prefs.keypadMode === 'randomized' && !prefs.accessibleLayout;
+  const order = useRandomized
+    ? shuffleDigits(previousOrder)
+    : [...STANDARD_KEYPAD_ORDER];
 
   const offsetPx = computeVerticalOffset({
-    enabled: prefs.verticalDriftEnabled,
+    enabled: prefs.verticalDriftEnabled && !prefs.accessibleLayout,
     previousOffsetPx,
   });
 
@@ -61,6 +65,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [shakeNonce, setShakeNonce] = useState(0);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [lockoutRemainingSec, setLockoutRemainingSec] = useState(0);
 
   // On-demand modals
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -71,6 +76,7 @@ export default function App() {
 
   const errorResetTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -80,7 +86,7 @@ export default function App() {
     }, 2200);
   }, []);
 
-  // Hydrate persisted state and immediately open a fresh shuffled lock screen
+  // Hydrate persisted state and immediately open a fresh lock screen
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -88,14 +94,16 @@ export default function App() {
       const baseState = existing ?? (await createDefaultState());
       if (!active) return;
 
-      const usingDefaultPin = await verifyPin(DEFAULT_DEMO_PIN, baseState.credential);
+      const usingDefaultPin =
+        baseState.credential.length === DEFAULT_DEMO_PIN.length &&
+        (await verifyPin(DEFAULT_DEMO_PIN, baseState.credential));
       if (!active) return;
       setIsCustomPin(!usingDefaultPin);
 
       const layout = generateSessionLayout(baseState.preferences);
       const nextHistory = appendHistoryEntry(baseState.history, {
         timestamp: new Date().toISOString(),
-        mode: baseState.preferences.keypadMode,
+        mode: baseState.preferences.accessibleLayout ? 'fixed' : baseState.preferences.keypadMode,
         verticalOffsetPx: layout.offsetPx,
         movedKeysCount: layout.movedCount,
         outcome: 'opened',
@@ -108,6 +116,7 @@ export default function App() {
 
       setKeypadOrder(layout.order);
       setVerticalOffsetPx(layout.offsetPx);
+      setLockoutRemainingSec(Math.ceil(getLockoutRemainingMs(baseState.lockout) / 1000));
       setPersisted(nextState);
       savePersistedState(nextState);
     };
@@ -119,6 +128,27 @@ export default function App() {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Live exponential lockout countdown synced with persisted timestamp
+  useEffect(() => {
+    if (!persisted?.lockout.lockedUntilMs) {
+      setLockoutRemainingSec(0);
+      return;
+    }
+
+    const tick = () => {
+      const remainingMs = getLockoutRemainingMs(persisted.lockout);
+      const sec = Math.ceil(remainingMs / 1000);
+      setLockoutRemainingSec(sec);
+      if (sec <= 0) {
+        setErrorMessage(null);
+      }
+    };
+
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [persisted?.lockout]);
 
   const commitState = useCallback(
     (updater: (prev: PersistedDriftState) => PersistedDriftState) => {
@@ -167,11 +197,16 @@ export default function App() {
       setIsVerifying(false);
       setItemModalOpen(false);
       setEditingItem(null);
+      setPinModalOpen(false);
+      hiddenAtRef.current = null;
 
-      recordOutcome('reshuffled', activePrefs.keypadMode, layout.offsetPx, layout.movedCount);
+      const effectiveMode: KeypadMode = activePrefs.accessibleLayout
+        ? 'fixed'
+        : activePrefs.keypadMode;
+      recordOutcome('reshuffled', effectiveMode, layout.offsetPx, layout.movedCount);
       if (!silentToast) {
         showToast(
-          activePrefs.keypadMode === 'randomized'
+          effectiveMode === 'randomized'
             ? 'Keypad shuffled'
             : 'Fixed order locked',
         );
@@ -180,9 +215,41 @@ export default function App() {
     [persisted, keypadOrder, verticalOffsetPx, recordOutcome, showToast],
   );
 
+  // Second-layer auto-lock when leaving the app/tab or locking the phone
+  useEffect(() => {
+    if (!persisted) return;
+    const autoLock = persisted.preferences.autoLock;
+
+    const handleVisibilityChange = () => {
+      if (!isUnlocked || autoLock === 'off') {
+        hiddenAtRef.current = null;
+        return;
+      }
+
+      if (document.visibilityState === 'hidden') {
+        if (autoLock === 'immediate') {
+          hiddenAtRef.current = null;
+          lockAndShuffle(undefined, true);
+        } else {
+          hiddenAtRef.current = Date.now();
+        }
+      } else if (document.visibilityState === 'visible') {
+        const hiddenAt = hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (shouldAutoLock(autoLock, hiddenAt, Date.now())) {
+          lockAndShuffle(undefined, true);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [persisted, isUnlocked, lockAndShuffle]);
+
   const handleDigitPress = useCallback(
     async (digit: number) => {
       if (!persisted || isUnlocked || isVerifying) return;
+      if (getLockoutRemainingMs(persisted.lockout) > 0) return;
       if (enteredDigits.length >= persisted.credential.length) return;
 
       if (errorMessage) {
@@ -199,17 +266,61 @@ export default function App() {
       setIsVerifying(true);
       const matches = await verifyPin(nextDigits, persisted.credential);
       const movedCount = countMovedKeys(STANDARD_KEYPAD_ORDER, keypadOrder);
+      const effectiveMode: KeypadMode = persisted.preferences.accessibleLayout
+        ? 'fixed'
+        : persisted.preferences.keypadMode;
 
       if (matches) {
+        // Silently upgrade legacy SHA-256 credentials to PBKDF2-HMAC-SHA256 on successful unlock
+        const upgradedCredential =
+          persisted.credential.kdf === 'pbkdf2-sha256'
+            ? persisted.credential
+            : await createPinCredential(nextDigits, persisted.credential.length);
+
+        commitState((prev) => ({
+          ...prev,
+          credential: upgradedCredential,
+          lockout: createInitialLockoutState(),
+          history: appendHistoryEntry(prev.history, {
+            timestamp: new Date().toISOString(),
+            mode: effectiveMode,
+            verticalOffsetPx,
+            movedKeysCount: movedCount,
+            outcome: 'unlocked',
+          }),
+        }));
         setEnteredDigits('');
         setErrorMessage(null);
+        setLockoutRemainingSec(0);
         setIsVerifying(false);
         setIsUnlocked(true);
-        recordOutcome('unlocked', persisted.preferences.keypadMode, verticalOffsetPx, movedCount);
       } else {
-        setErrorMessage('Incorrect passcode — try again');
+        const nextLockout = recordFailedAttempt(persisted.lockout);
+        const remainingSec = Math.ceil(getLockoutRemainingMs(nextLockout) / 1000);
+        const outcome: SessionOutcome = remainingSec > 0 ? 'locked_out' : 'failed';
+
+        commitState((prev) => ({
+          ...prev,
+          lockout: nextLockout,
+          history: appendHistoryEntry(prev.history, {
+            timestamp: new Date().toISOString(),
+            mode: effectiveMode,
+            verticalOffsetPx,
+            movedKeysCount: movedCount,
+            outcome,
+          }),
+        }));
+
+        const attemptsLeft = Math.max(0, 3 - nextLockout.failedAttempts);
+        setErrorMessage(
+          remainingSec > 0
+            ? `Locked for ${remainingSec}s`
+            : attemptsLeft === 1
+              ? 'Incorrect passcode · 1 try before cooldown'
+              : 'Incorrect passcode — try again',
+        );
+        setLockoutRemainingSec(remainingSec);
         setShakeNonce((n) => n + 1);
-        recordOutcome('failed', persisted.preferences.keypadMode, verticalOffsetPx, movedCount);
 
         errorResetTimerRef.current = window.setTimeout(() => {
           setEnteredDigits('');
@@ -225,26 +336,28 @@ export default function App() {
       errorMessage,
       keypadOrder,
       verticalOffsetPx,
-      recordOutcome,
+      commitState,
     ],
   );
 
   const handleBackspace = useCallback(() => {
-    if (isUnlocked || isVerifying) return;
+    if (!persisted || isUnlocked || isVerifying || lockoutRemainingSec > 0) return;
     setErrorMessage(null);
     setEnteredDigits((prev) => prev.slice(0, -1));
-  }, [isUnlocked, isVerifying]);
+  }, [persisted, isUnlocked, isVerifying, lockoutRemainingSec]);
 
   const handleClear = useCallback(() => {
-    if (isUnlocked || isVerifying) return;
+    if (!persisted || isUnlocked || isVerifying || lockoutRemainingSec > 0) return;
     setErrorMessage(null);
     setEnteredDigits('');
-  }, [isUnlocked, isVerifying]);
+  }, [persisted, isUnlocked, isVerifying, lockoutRemainingSec]);
 
   // Physical keyboard support while on the lock screen
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isUnlocked || settingsOpen || itemModalOpen || pinModalOpen) return;
+      if (isUnlocked || settingsOpen || itemModalOpen || pinModalOpen || lockoutRemainingSec > 0) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -267,13 +380,27 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isUnlocked, settingsOpen, itemModalOpen, pinModalOpen, handleDigitPress, handleBackspace, handleClear]);
+  }, [
+    isUnlocked,
+    settingsOpen,
+    itemModalOpen,
+    pinModalOpen,
+    lockoutRemainingSec,
+    handleDigitPress,
+    handleBackspace,
+    handleClear,
+  ]);
 
   // Preference handlers
   const handleChangeMode = (mode: KeypadMode) => {
-    if (!persisted || persisted.preferences.keypadMode === mode) return;
-    const nextPrefs: DriftPreferences = { ...persisted.preferences, keypadMode: mode };
-    const nextOrder = mode === 'randomized' ? shuffleDigits(keypadOrder) : [...STANDARD_KEYPAD_ORDER];
+    if (!persisted) return;
+    const nextPrefs: DriftPreferences = {
+      ...persisted.preferences,
+      keypadMode: mode,
+      accessibleLayout: mode === 'randomized' ? false : persisted.preferences.accessibleLayout,
+    };
+    const nextOrder =
+      mode === 'randomized' ? shuffleDigits(keypadOrder) : [...STANDARD_KEYPAD_ORDER];
     setKeypadOrder(nextOrder);
     setEnteredDigits('');
     setErrorMessage(null);
@@ -290,8 +417,30 @@ export default function App() {
     }));
   };
 
-  const handleToggleVerticalDrift = () => {
+  const handleToggleAccessibleLayout = () => {
     if (!persisted) return;
+    const nextAccessible = !persisted.preferences.accessibleLayout;
+    const nextPrefs: DriftPreferences = {
+      ...persisted.preferences,
+      accessibleLayout: nextAccessible,
+      keypadMode: nextAccessible ? 'fixed' : 'randomized',
+      verticalDriftEnabled: !nextAccessible,
+      stealthTap: nextAccessible ? false : persisted.preferences.stealthTap,
+    };
+    const layout = generateSessionLayout(nextPrefs, keypadOrder, verticalOffsetPx);
+    setKeypadOrder(layout.order);
+    setVerticalOffsetPx(layout.offsetPx);
+    setEnteredDigits('');
+    setErrorMessage(null);
+    commitState((prev) => ({
+      ...prev,
+      preferences: nextPrefs,
+    }));
+    showToast(nextAccessible ? 'Accessible fixed layout on' : 'Randomized layout restored');
+  };
+
+  const handleToggleVerticalDrift = () => {
+    if (!persisted || persisted.preferences.accessibleLayout) return;
     const enabled = !persisted.preferences.verticalDriftEnabled;
     const nextPrefs: DriftPreferences = { ...persisted.preferences, verticalDriftEnabled: enabled };
     const nextOffset = computeVerticalOffset({
@@ -306,7 +455,7 @@ export default function App() {
   };
 
   const handleToggleStealthTap = () => {
-    if (!persisted) return;
+    if (!persisted || persisted.preferences.accessibleLayout) return;
     commitState((prev) => ({
       ...prev,
       preferences: { ...prev.preferences, stealthTap: !prev.preferences.stealthTap },
@@ -318,6 +467,15 @@ export default function App() {
     commitState((prev) => ({
       ...prev,
       preferences: { ...prev.preferences, showDemoHint: !prev.preferences.showDemoHint },
+    }));
+  };
+
+  const handleChangeAutoLock = (setting: AutoLockSetting) => {
+    if (!persisted) return;
+    hiddenAtRef.current = null;
+    commitState((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, autoLock: setting },
     }));
   };
 
@@ -341,19 +499,21 @@ export default function App() {
   };
 
   // PIN change & demo reset handlers
-  const handleUpdatePin = async (newPin: string, lockImmediately: boolean) => {
-    const newCredential = await createPinCredential(newPin, PIN_LENGTH);
-    const matchesDefault = newPin === DEFAULT_DEMO_PIN;
+  const handleUpdatePin = async (newPin: string, newLength: number, lockImmediately: boolean) => {
+    const newCredential = await createPinCredential(newPin, newLength);
+    const matchesDefault = newLength === DEFAULT_DEMO_PIN.length && newPin === DEFAULT_DEMO_PIN;
     setIsCustomPin(!matchesDefault);
 
     commitState((prev) => ({
       ...prev,
       credential: newCredential,
+      lockout: createInitialLockoutState(),
     }));
+    setLockoutRemainingSec(0);
 
     if (lockImmediately) {
       lockAndShuffle(undefined, true);
-      showToast('Passcode updated and locked');
+      showToast(`${newLength}-digit passcode saved`);
     } else {
       showToast('Passcode updated');
     }
@@ -375,10 +535,40 @@ export default function App() {
     setVerticalOffsetPx(layout.offsetPx);
     setEnteredDigits('');
     setErrorMessage(null);
+    setLockoutRemainingSec(0);
     setIsCustomPin(false);
     setIsUnlocked(false);
     showToast('Demo vault and PIN 2480 restored');
   };
+
+  const handleFailedCurrentPin = useCallback((): number => {
+    if (!persisted) return 0;
+    const nextLockout = recordFailedAttempt(persisted.lockout);
+    const remainingSec = Math.ceil(getLockoutRemainingMs(nextLockout) / 1000);
+    const movedCount = countMovedKeys(STANDARD_KEYPAD_ORDER, keypadOrder);
+    const effectiveMode: KeypadMode = persisted.preferences.accessibleLayout
+      ? 'fixed'
+      : persisted.preferences.keypadMode;
+
+    commitState((prev) => ({
+      ...prev,
+      lockout: nextLockout,
+      history: appendHistoryEntry(prev.history, {
+        timestamp: new Date().toISOString(),
+        mode: effectiveMode,
+        verticalOffsetPx,
+        movedKeysCount: movedCount,
+        outcome: remainingSec > 0 ? 'locked_out' : 'failed',
+      }),
+    }));
+
+    setLockoutRemainingSec(remainingSec);
+    if (remainingSec > 0) {
+      setErrorMessage(`Locked for ${remainingSec}s`);
+      showToast(`Too many attempts · wait ${remainingSec}s`);
+    }
+    return remainingSec;
+  }, [persisted, keypadOrder, verticalOffsetPx, commitState, showToast]);
 
   if (!persisted) {
     return (
@@ -424,6 +614,7 @@ export default function App() {
               pinLength={persisted.credential.length}
               enteredLength={enteredDigits.length}
               errorMessage={errorMessage}
+              lockoutRemainingSec={lockoutRemainingSec}
               shakeNonce={shakeNonce}
               preferences={persisted.preferences}
               isVerifying={isVerifying}
@@ -432,6 +623,7 @@ export default function App() {
               onClear={handleClear}
               onReshuffle={() => lockAndShuffle()}
               onOpenSettings={() => setSettingsOpen(true)}
+              onOpenPinSettings={() => setPinModalOpen(true)}
               isCustomPin={isCustomPin}
             />
           )}
@@ -442,12 +634,18 @@ export default function App() {
       <LockSettingsModal
         isOpen={settingsOpen}
         preferences={persisted.preferences}
+        pinLength={persisted.credential.length}
+        isCustomPin={isCustomPin}
+        isLockedOut={lockoutRemainingSec > 0}
         verticalOffsetPx={verticalOffsetPx}
         onClose={() => setSettingsOpen(false)}
+        onOpenPinSettings={() => setPinModalOpen(true)}
         onChangeMode={handleChangeMode}
+        onChangeAutoLock={handleChangeAutoLock}
         onToggleVerticalDrift={handleToggleVerticalDrift}
         onToggleStealthTap={handleToggleStealthTap}
         onToggleDemoHint={handleToggleDemoHint}
+        onToggleAccessibleLayout={handleToggleAccessibleLayout}
         onReshuffleNow={() => lockAndShuffle()}
       />
 
@@ -462,13 +660,16 @@ export default function App() {
         onSave={handleSaveVaultItem}
       />
 
-      {/* Change PIN & Demo Reset Modal */}
+      {/* Change / Set PIN & Demo Reset Modal */}
       <PinChangeModal
         isOpen={pinModalOpen}
         credential={persisted.credential}
+        isCustomPin={isCustomPin}
+        isLocked={!isUnlocked}
         onClose={() => setPinModalOpen(false)}
         onUpdatePin={handleUpdatePin}
         onResetDemo={handleResetDemo}
+        onFailedCurrentPin={handleFailedCurrentPin}
       />
 
       {/* Subtle transient feedback toast */}

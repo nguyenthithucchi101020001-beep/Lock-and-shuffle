@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Delete, Lock, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, Clock, Delete, KeyRound, Lock, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import type { DriftPreferences } from '../types';
 import { formatOffsetPx } from '../utils/security';
 
@@ -11,6 +11,7 @@ interface LockScreenProps {
   pinLength: number;
   enteredLength: number;
   errorMessage: string | null;
+  lockoutRemainingSec: number;
   shakeNonce: number;
   preferences: DriftPreferences;
   isVerifying: boolean;
@@ -19,6 +20,7 @@ interface LockScreenProps {
   onClear: () => void;
   onReshuffle: () => void;
   onOpenSettings: () => void;
+  onOpenPinSettings: () => void;
   isCustomPin?: boolean;
 }
 
@@ -36,6 +38,7 @@ export function LockScreen({
   pinLength,
   enteredLength,
   errorMessage,
+  lockoutRemainingSec,
   shakeNonce,
   preferences,
   isVerifying,
@@ -44,6 +47,7 @@ export function LockScreen({
   onClear,
   onReshuffle,
   onOpenSettings,
+  onOpenPinSettings,
   isCustomPin = false,
 }: LockScreenProps) {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -54,15 +58,24 @@ export function LockScreen({
     return () => window.clearInterval(timer);
   }, []);
 
+  const isLockedOut = lockoutRemainingSec > 0;
+  const isDisabled = isVerifying || isLockedOut;
+  const isAccessibleFixed = preferences.accessibleLayout || preferences.keypadMode === 'fixed';
   const topNine = keypadOrder.slice(0, 9);
   const bottomDigit = keypadOrder[9];
-  const keyClassName = preferences.stealthTap ? 'frost-key-stealth' : 'frost-key';
+  const keyClassName =
+    preferences.stealthTap && !preferences.accessibleLayout ? 'frost-key-stealth' : 'frost-key';
+
+  const dotGapClass = pinLength >= 8 ? 'gap-2.5' : pinLength >= 6 ? 'gap-3' : 'gap-4';
+  const dotSizeClass = pinLength >= 8 ? 'h-3 w-3' : 'h-3.5 w-3.5';
 
   return (
     <div
       data-testid="lock-screen"
       data-keypad-order={keypadOrder.join(',')}
       data-vertical-offset={verticalOffsetPx}
+      data-pin-length={pinLength}
+      data-locked-out={isLockedOut ? 'true' : 'false'}
       className="relative flex h-full w-full flex-col overflow-hidden wallpaper-fallback select-none"
     >
       {/* Generated light frosted-glass wallpaper with graceful fallback */}
@@ -87,27 +100,50 @@ export function LockScreen({
       <div className="relative z-10 flex shrink-0 flex-col items-center px-6 pt-10 pb-2 sm:pt-11">
         <div className="flex w-full items-center justify-between">
           <span className="text-xs font-medium text-slate-600">
-            {preferences.keypadMode === 'randomized' ? 'Randomized' : 'Fixed order'}
-            <span aria-hidden="true" className="mx-1.5 text-slate-400">·</span>
-            <span className="font-mono tabular-nums">{formatOffsetPx(verticalOffsetPx)}</span>
+            {preferences.accessibleLayout
+              ? 'Accessible · fixed'
+              : preferences.keypadMode === 'randomized'
+                ? 'Randomized'
+                : 'Fixed order'}
+            {!preferences.accessibleLayout && (
+              <>
+                <span aria-hidden="true" className="mx-1.5 text-slate-400">·</span>
+                <span className="font-mono tabular-nums">{formatOffsetPx(verticalOffsetPx)}</span>
+              </>
+            )}
           </span>
           <div className="flex items-center gap-0.5">
             <button
               type="button"
+              disabled={isLockedOut}
+              onClick={onOpenPinSettings}
+              aria-label={isCustomPin ? 'Change passcode' : 'Set passcode'}
+              title={isCustomPin ? 'Change passcode' : 'Set passcode'}
+              className="flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-white/60 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
               onClick={onOpenSettings}
               aria-label="Lock screen options"
+              title="Lock screen options"
               className="flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-white/60 focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              onClick={onReshuffle}
-              aria-label="Shuffle keypad layout"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-white/60 focus-visible:outline-2 focus-visible:outline-offset-2"
-            >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            </button>
+            {!isAccessibleFixed && (
+              <button
+                type="button"
+                disabled={isLockedOut}
+                onClick={onReshuffle}
+                aria-label="Shuffle keypad layout"
+                title="Shuffle keypad layout"
+                className="flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-white/60 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -127,10 +163,12 @@ export function LockScreen({
           style={{ transform: `translateY(${verticalOffsetPx}px)` }}
           className="drift-shift-smooth flex w-full max-w-[264px] flex-col items-center"
         >
-          {/* Lock prompt & dot indicator */}
+          {/* Lock prompt & dynamic dot indicator */}
           <div className="mb-2 flex items-center gap-1.5 text-slate-700">
             <Lock className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-            <span className="text-sm font-medium">Enter passcode</span>
+            <span className="text-sm font-medium">
+              {isLockedOut ? 'Passcode paused' : 'Second lock'}
+            </span>
           </div>
 
           <div
@@ -138,7 +176,9 @@ export function LockScreen({
             role="status"
             aria-live="polite"
             aria-label={`${enteredLength} of ${pinLength} digits entered`}
-            className={`mt-2 mb-2 flex items-center gap-4 ${errorMessage ? 'animate-drift-shake' : ''}`}
+            className={`mt-2 mb-2 flex items-center ${dotGapClass} ${
+              errorMessage && !isLockedOut ? 'animate-drift-shake' : ''
+            }`}
           >
             {Array.from({ length: pinLength }).map((_, idx) => {
               const filled = idx < enteredLength;
@@ -147,8 +187,8 @@ export function LockScreen({
                   key={idx}
                   data-testid={`pin-dot-${idx}`}
                   data-filled={filled ? 'true' : 'false'}
-                  className={`h-3.5 w-3.5 rounded-full border transition-all duration-150 ${
-                    errorMessage
+                  className={`${dotSizeClass} rounded-full border transition-all duration-150 ${
+                    errorMessage || isLockedOut
                       ? 'border-red-600 bg-red-600/20'
                       : filled
                         ? 'scale-110 border-slate-900 bg-slate-900'
@@ -159,20 +199,34 @@ export function LockScreen({
             })}
           </div>
 
-          {/* Dedicated reserved error slot to prevent layout shift */}
+          {/* Dedicated reserved alert slot to prevent layout shift */}
           <div className="mb-4 flex min-h-[22px] items-center justify-center">
-            {errorMessage && (
+            {isLockedOut ? (
               <p
                 role="alert"
                 className="flex items-center gap-1.5 text-xs font-medium text-red-700"
               >
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{errorMessage}</span>
+                <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Too many attempts
+                  <span aria-hidden="true" className="mx-1 text-red-400">·</span>
+                  <span className="font-mono tabular-nums">{lockoutRemainingSec}s</span>
+                </span>
               </p>
+            ) : (
+              errorMessage && (
+                <p
+                  role="alert"
+                  className="flex items-center gap-1.5 text-xs font-medium text-red-700"
+                >
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{errorMessage}</span>
+                </p>
+              )
             )}
           </div>
 
-          {/* 3x4 randomized circular frosted keypad */}
+          {/* 3x4 circular frosted keypad */}
           <div
             data-testid="keypad-grid"
             className="grid w-full grid-cols-3 justify-items-center gap-x-4 gap-y-3.5"
@@ -181,11 +235,11 @@ export function LockScreen({
               <button
                 key={digit}
                 type="button"
-                disabled={isVerifying}
+                disabled={isDisabled}
                 onClick={() => onDigitPress(digit)}
                 aria-label={`Enter digit ${digit}`}
                 data-digit={digit}
-                className={`${keyClassName} flex h-[68px] w-[68px] items-center justify-center rounded-full font-mono text-[24px] font-medium text-slate-900 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-60`}
+                className={`${keyClassName} flex h-[68px] w-[68px] items-center justify-center rounded-full font-mono text-[24px] font-medium text-slate-900 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-45`}
               >
                 {digit}
               </button>
@@ -193,7 +247,7 @@ export function LockScreen({
 
             <button
               type="button"
-              disabled={isVerifying || enteredLength === 0}
+              disabled={isDisabled || enteredLength === 0}
               onClick={onClear}
               aria-label="Clear passcode"
               className="flex h-[68px] w-[68px] items-center justify-center rounded-full text-xs font-semibold text-slate-700 transition-colors hover:bg-white/50 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:text-slate-400 disabled:hover:bg-transparent"
@@ -203,18 +257,18 @@ export function LockScreen({
 
             <button
               type="button"
-              disabled={isVerifying}
+              disabled={isDisabled}
               onClick={() => onDigitPress(bottomDigit)}
               aria-label={`Enter digit ${bottomDigit}`}
               data-digit={bottomDigit}
-              className={`${keyClassName} flex h-[68px] w-[68px] items-center justify-center rounded-full font-mono text-[24px] font-medium text-slate-900 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-60`}
+              className={`${keyClassName} flex h-[68px] w-[68px] items-center justify-center rounded-full font-mono text-[24px] font-medium text-slate-900 tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-45`}
             >
               {bottomDigit}
             </button>
 
             <button
               type="button"
-              disabled={isVerifying || enteredLength === 0}
+              disabled={isDisabled || enteredLength === 0}
               onClick={onBackspace}
               aria-label="Delete last digit"
               className="flex h-[68px] w-[68px] items-center justify-center rounded-full text-slate-700 transition-colors hover:bg-white/50 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:text-slate-400 disabled:hover:bg-transparent"
@@ -229,7 +283,9 @@ export function LockScreen({
       <div className="relative z-10 flex shrink-0 flex-col items-center justify-end gap-2 px-6 pb-6 pt-2">
         {preferences.showDemoHint && (
           <p className="text-center text-xs text-slate-600">
-            {isCustomPin ? 'Using your custom PIN' : 'Demo PIN: 2480'}
+            {isCustomPin ? `Custom ${pinLength}-digit PIN` : 'Demo PIN: 2480'}
+            <span aria-hidden="true" className="mx-1.5 text-slate-400">·</span>
+            <span>Keyboard 0–9 works</span>
           </p>
         )}
 

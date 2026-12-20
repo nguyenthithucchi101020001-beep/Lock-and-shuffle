@@ -1,10 +1,14 @@
-import type { PinCredential } from '../types';
+import type { LockoutState, PinCredential } from '../types';
 
 export const STANDARD_KEYPAD_ORDER: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0];
 
 export const DEFAULT_DEMO_PIN = '2480';
 
 export const PIN_LENGTH = 4;
+
+export const ALLOWED_PIN_LENGTHS = [4, 6, 8] as const;
+
+export const PBKDF2_ITERATIONS = 100_000;
 
 export const TOTAL_KEYPAD_PERMUTATIONS = 3_628_800; // 10!
 
@@ -13,6 +17,42 @@ export const DEFAULT_VERTICAL_RANGE = {
   maxPx: 34,
   stepPx: 2,
 } as const;
+
+const COMMON_WEAK_PINS = new Set([
+  '0000',
+  '1111',
+  '2222',
+  '3333',
+  '4444',
+  '5555',
+  '6666',
+  '7777',
+  '8888',
+  '9999',
+  '1234',
+  '4321',
+  '1212',
+  '1122',
+  '2580',
+  '0852',
+  '1379',
+  '2000',
+  '1990',
+  '1999',
+  '2024',
+  '2025',
+  '2026',
+  '123456',
+  '654321',
+  '000000',
+  '111111',
+  '121212',
+  '123123',
+  '12345678',
+  '87654321',
+  '00000000',
+  '11111111',
+]);
 
 export type RandomIntFn = (maxExclusive: number) => number;
 
@@ -63,7 +103,8 @@ export function countMovedKeys(a: readonly number[], b: readonly number[]): numb
 
 /**
  * Generates an unbiased Fisher-Yates permutation of digits 0–9.
- * Guarantees the resulting order differs from previousOrder when provided.
+ * Shuffling protects only against visual observation; it does not increase
+ * secret keyspace entropy.
  */
 export function shuffleDigits(
   previousOrder?: readonly number[],
@@ -92,9 +133,7 @@ export function shuffleDigits(
     }
   }
 
-  // Deterministic guarantee if an injected RNG repeatedly returned the same order.
-  const rotated = [...candidate.slice(1), candidate[0]];
-  return rotated;
+  return [...candidate.slice(1), candidate[0]];
 }
 
 export interface VerticalOffsetOptions {
@@ -107,10 +146,6 @@ export interface VerticalOffsetOptions {
   rngInt?: RandomIntFn;
 }
 
-/**
- * Computes a bounded vertical offset (in CSS px) for transform: translateY(...)
- * so the keypad moves cleanly inside safe header/bottom margins.
- */
 export function computeVerticalOffset(options: VerticalOffsetOptions): number {
   const {
     enabled,
@@ -166,6 +201,115 @@ export function isValidPin(pin: string, length: number = PIN_LENGTH): boolean {
   return new RegExp(`^\\d{${length}}$`).test(pin);
 }
 
+/**
+ * Actual keyspace size (10^length). Independent of visual button shuffling.
+ */
+export function getPinKeyspace(length: number): number {
+  return 10 ** length;
+}
+
+export interface PinStrengthAssessment {
+  level: 'weak' | 'moderate' | 'strong';
+  blocked: boolean;
+  reason: string;
+}
+
+function isSequentialDigits(pin: string): boolean {
+  if (pin.length < 4) return false;
+  let ascending = true;
+  let descending = true;
+  for (let i = 1; i < pin.length; i += 1) {
+    const prev = Number(pin[i - 1]);
+    const curr = Number(pin[i]);
+    if (curr !== (prev + 1) % 10) ascending = false;
+    if (curr !== (prev + 9) % 10) descending = false;
+  }
+  return ascending || descending;
+}
+
+function isAllSameDigit(pin: string): boolean {
+  return /^(\d)\1+$/.test(pin);
+}
+
+function hasRepeatedBlock(pin: string): boolean {
+  if (pin.length === 4) {
+    return pin.slice(0, 2) === pin.slice(2, 4);
+  }
+  if (pin.length === 6) {
+    return pin.slice(0, 3) === pin.slice(3, 6) || (pin.slice(0, 2) === pin.slice(2, 4) && pin.slice(2, 4) === pin.slice(4, 6));
+  }
+  if (pin.length === 8) {
+    return pin.slice(0, 4) === pin.slice(4, 8);
+  }
+  return false;
+}
+
+/**
+ * Evaluates secret strength strictly on the PIN itself (ignoring button layout).
+ */
+export function evaluatePinStrength(pin: string): PinStrengthAssessment {
+  if (!/^\d+$/.test(pin)) {
+    return { level: 'weak', blocked: true, reason: 'Use digits 0–9 only.' };
+  }
+  if (COMMON_WEAK_PINS.has(pin) || isAllSameDigit(pin) || isSequentialDigits(pin)) {
+    return {
+      level: 'weak',
+      blocked: true,
+      reason: 'Common or sequential PIN — choose a harder combination.',
+    };
+  }
+  if (hasRepeatedBlock(pin)) {
+    return {
+      level: 'weak',
+      blocked: true,
+      reason: 'Repeated pattern detected — avoid repeating digit groups.',
+    };
+  }
+  if (pin.length <= 4) {
+    return {
+      level: 'moderate',
+      blocked: false,
+      reason: '4 digits have only 10,000 possibilities. 6 or 8 digits are much safer.',
+    };
+  }
+  return {
+    level: 'strong',
+    blocked: false,
+    reason: `${getPinKeyspace(pin.length).toLocaleString()} combinations.`,
+  };
+}
+
+/**
+ * Exponential brute-force cooldown policy.
+ * Attempts 1–2: no delay
+ * Attempt 3: 5s, Attempt 4: 15s, Attempt 5: 30s, Attempt 6+: 60s
+ */
+export function getLockoutDurationMs(failedAttempts: number): number {
+  if (failedAttempts < 3) return 0;
+  if (failedAttempts === 3) return 5_000;
+  if (failedAttempts === 4) return 15_000;
+  if (failedAttempts === 5) return 30_000;
+  return 60_000;
+}
+
+export function createInitialLockoutState(): LockoutState {
+  return { failedAttempts: 0, lockedUntilMs: null };
+}
+
+export function recordFailedAttempt(prev: LockoutState, nowMs: number = Date.now()): LockoutState {
+  const failedAttempts = prev.failedAttempts + 1;
+  const durationMs = getLockoutDurationMs(failedAttempts);
+  return {
+    failedAttempts,
+    lockedUntilMs: durationMs > 0 ? nowMs + durationMs : null,
+  };
+}
+
+export function getLockoutRemainingMs(lockout: LockoutState, nowMs: number = Date.now()): number {
+  if (!lockout.lockedUntilMs) return 0;
+  return Math.max(0, lockout.lockedUntilMs - nowMs);
+}
+
 export function generateSalt(byteLength: number = 16): string {
   const cryptoObj = globalThis.crypto;
   if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
@@ -182,56 +326,114 @@ export function generateSalt(byteLength: number = 16): string {
   return fallback;
 }
 
-/**
- * Pure JS FNV-1a double-width digest fallback used only when Web Crypto subtle
- * API is unavailable (e.g., insecure HTTP origins).
- */
-function fallbackHashHex(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  for (let i = 0; i < input.length; i += 1) {
-    const c = input.charCodeAt(i);
-    h1 ^= c;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= c + i * 31;
-    h2 = Math.imul(h2, 0x85ebca6b);
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(new ArrayBuffer(Math.floor(hex.length / 2)));
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
-  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  return bytes;
 }
 
-export async function hashPin(pin: string, salt: string): Promise<string> {
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fallbackHashHex(input: string, iterations: number): string {
+  let acc = input;
+  const rounds = Math.min(Math.max(iterations, 1), 2000);
+  for (let r = 0; r < rounds; r += 1) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < acc.length; i += 1) {
+      const c = acc.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + i * 31 + r;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    acc = `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+  }
+  return acc;
+}
+
+export async function derivePinHashPBKDF2(
+  pin: string,
+  saltHex: string,
+  iterations: number = PBKDF2_ITERATIONS,
+): Promise<string> {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj?.subtle && typeof cryptoObj.subtle.importKey === 'function') {
+    const keyMaterial = await cryptoObj.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(pin),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits'],
+    );
+    const derivedBits = await cryptoObj.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt: hexToBytes(saltHex),
+        iterations,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      256,
+    );
+    return bytesToHex(new Uint8Array(derivedBits));
+  }
+  return fallbackHashHex(`${saltHex}:${pin}`, iterations);
+}
+
+/**
+ * Legacy single-pass SHA-256 check solely so existing local browser profiles
+ * migrate smoothly to PBKDF2-HMAC-SHA256 on first unlock.
+ */
+export async function hashPinLegacy(pin: string, salt: string): Promise<string> {
   const payload = `${salt}:${pin}`;
   const cryptoObj = globalThis.crypto;
   if (cryptoObj?.subtle && typeof cryptoObj.subtle.digest === 'function') {
     const encoded = new TextEncoder().encode(payload);
     const digest = await cryptoObj.subtle.digest('SHA-256', encoded);
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    return bytesToHex(new Uint8Array(digest));
   }
-  return fallbackHashHex(payload);
+  return fallbackHashHex(payload, 1);
 }
 
 export async function createPinCredential(
   pin: string,
-  length: number = PIN_LENGTH,
+  length: number = pin.length,
 ): Promise<PinCredential> {
   if (!isValidPin(pin, length)) {
     throw new Error(`PIN must be exactly ${length} digits`);
   }
   const salt = generateSalt(16);
-  const hash = await hashPin(pin, salt);
-  return { salt, hash, length };
+  const hash = await derivePinHashPBKDF2(pin, salt, PBKDF2_ITERATIONS);
+  return {
+    salt,
+    hash,
+    length,
+    kdf: 'pbkdf2-sha256',
+    iterations: PBKDF2_ITERATIONS,
+  };
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 export async function verifyPin(pin: string, credential: PinCredential): Promise<boolean> {
   if (!isValidPin(pin, credential.length)) return false;
-  const computed = await hashPin(pin, credential.salt);
-  if (computed.length !== credential.hash.length) return false;
-  // Constant-time style comparison
-  let diff = 0;
-  for (let i = 0; i < computed.length; i += 1) {
-    diff |= computed.charCodeAt(i) ^ credential.hash.charCodeAt(i);
-  }
-  return diff === 0;
+  const computed =
+    credential.kdf === 'pbkdf2-sha256'
+      ? await derivePinHashPBKDF2(pin, credential.salt, credential.iterations || PBKDF2_ITERATIONS)
+      : await hashPinLegacy(pin, credential.salt);
+  return timingSafeHexEqual(computed, credential.hash);
 }
 
 export function getDistinctVerticalStops(
@@ -248,7 +450,30 @@ export function getDistinctVerticalStops(
 
 export function getKeyGridCoordinate(order: readonly number[], digit: number): { row: number; col: number } {
   const index = order.indexOf(digit);
-  if (index === -1) return { row: 3, col: 1 };
-  if (index === 9) return { row: 3, col: 1 };
+  if (index === -1 || index === 9) return { row: 3, col: 1 };
   return { row: Math.floor(index / 3), col: index % 3 };
+}
+
+export function getAutoLockDelayMs(setting: 'immediate' | '30s' | '2m' | 'off'): number | null {
+  switch (setting) {
+    case 'immediate':
+      return 0;
+    case '30s':
+      return 30_000;
+    case '2m':
+      return 120_000;
+    case 'off':
+      return null;
+  }
+}
+
+export function shouldAutoLock(
+  setting: 'immediate' | '30s' | '2m' | 'off',
+  hiddenAtMs: number | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (hiddenAtMs === null) return false;
+  const delayMs = getAutoLockDelayMs(setting);
+  if (delayMs === null) return false;
+  return nowMs - hiddenAtMs >= delayMs;
 }

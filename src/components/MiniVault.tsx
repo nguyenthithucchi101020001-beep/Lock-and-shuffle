@@ -80,11 +80,11 @@ export function MiniVault({
             <h2 className="truncate text-lg font-semibold tracking-tight text-slate-900">
               Private Vault
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p className="mt-0.5 whitespace-nowrap text-xs text-slate-500">
               <span className="font-mono tabular-nums">{items.length}</span>{' '}
               {items.length === 1 ? 'item' : 'items'}
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span>Stored locally</span>
+              <span>Local</span>
             </p>
           </div>
 
@@ -93,9 +93,10 @@ export function MiniVault({
               type="button"
               onClick={onOpenPinSettings}
               aria-label="Change passcode"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-200/70 hover:text-slate-900"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-900/10 bg-white/85 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-white hover:text-slate-900 whitespace-nowrap shrink-0"
             >
-              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Passcode</span>
             </button>
             <button
               type="button"

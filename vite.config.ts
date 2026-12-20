@@ -17,7 +17,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'DriftKey',
           short_name: 'DriftKey',
-          description: 'Randomized keypad lock screen with vertical position drift and a private local mini vault.',
+          description: 'Second-layer randomized keypad lock with auto-relock and PBKDF2 protection for a private local vault.',
           theme_color: '#f2f5f9',
           background_color: '#f2f5f9',
           display: 'standalone',

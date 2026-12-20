@@ -4,19 +4,30 @@ export type VaultCategory = 'note' | 'code';
 
 export type VaultFilter = 'all' | VaultCategory;
 
-export type SessionOutcome = 'unlocked' | 'failed' | 'reshuffled' | 'opened';
+export type SessionOutcome = 'unlocked' | 'failed' | 'locked_out' | 'reshuffled' | 'opened';
 
 export interface PinCredential {
   salt: string;
   hash: string;
   length: number;
+  kdf: 'pbkdf2-sha256' | 'sha256-legacy';
+  iterations: number;
 }
+
+export interface LockoutState {
+  failedAttempts: number;
+  lockedUntilMs: number | null;
+}
+
+export type AutoLockSetting = 'immediate' | '30s' | '2m' | 'off';
 
 export interface DriftPreferences {
   keypadMode: KeypadMode;
   verticalDriftEnabled: boolean;
   stealthTap: boolean;
   showDemoHint: boolean;
+  accessibleLayout: boolean;
+  autoLock: AutoLockSetting;
 }
 
 export interface VaultItem {
@@ -50,6 +61,7 @@ export interface PersistedDriftState {
   version: number;
   credential: PinCredential;
   preferences: DriftPreferences;
+  lockout: LockoutState;
   vaultItems: VaultItem[];
   history: SessionHistoryEntry[];
 }

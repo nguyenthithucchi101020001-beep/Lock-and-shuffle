@@ -1,5 +1,10 @@
 import type { DriftPreferences, PersistedDriftState, SessionHistoryEntry } from '../types';
-import { DEFAULT_DEMO_PIN, PIN_LENGTH, createPinCredential } from './security';
+import {
+  DEFAULT_DEMO_PIN,
+  PIN_LENGTH,
+  createInitialLockoutState,
+  createPinCredential,
+} from './security';
 import { createSeedVaultItems } from './vault';
 
 const STORAGE_KEY = 'driftkey_state_v1';
@@ -11,6 +16,8 @@ export const DEFAULT_PREFERENCES: DriftPreferences = {
   verticalDriftEnabled: true,
   stealthTap: false,
   showDemoHint: true,
+  accessibleLayout: false,
+  autoLock: 'immediate',
 };
 
 export async function createDefaultState(): Promise<PersistedDriftState> {
@@ -19,6 +26,7 @@ export async function createDefaultState(): Promise<PersistedDriftState> {
     version: STATE_VERSION,
     credential,
     preferences: { ...DEFAULT_PREFERENCES },
+    lockout: createInitialLockoutState(),
     vaultItems: createSeedVaultItems(),
     history: [],
   };
@@ -40,12 +48,20 @@ export function loadPersistedState(): PersistedDriftState | null {
       return null;
     }
 
+    const legacyCredential = parsed.credential as Partial<PersistedDriftState['credential']> & {
+      salt: string;
+      hash: string;
+    };
+
     return {
       version: STATE_VERSION,
       credential: {
-        salt: parsed.credential.salt,
-        hash: parsed.credential.hash,
-        length: typeof parsed.credential.length === 'number' ? parsed.credential.length : PIN_LENGTH,
+        salt: legacyCredential.salt,
+        hash: legacyCredential.hash,
+        length: typeof legacyCredential.length === 'number' ? legacyCredential.length : PIN_LENGTH,
+        kdf: legacyCredential.kdf === 'pbkdf2-sha256' ? 'pbkdf2-sha256' : 'sha256-legacy',
+        iterations:
+          typeof legacyCredential.iterations === 'number' ? legacyCredential.iterations : 1,
       },
       preferences: {
         keypadMode: parsed.preferences.keypadMode === 'fixed' ? 'fixed' : 'randomized',
@@ -55,6 +71,19 @@ export function loadPersistedState(): PersistedDriftState | null {
           typeof parsed.preferences.showDemoHint === 'boolean'
             ? parsed.preferences.showDemoHint
             : true,
+        accessibleLayout: Boolean(parsed.preferences.accessibleLayout),
+        autoLock:
+          parsed.preferences.autoLock === '30s' ||
+          parsed.preferences.autoLock === '2m' ||
+          parsed.preferences.autoLock === 'off'
+            ? parsed.preferences.autoLock
+            : 'immediate',
+      },
+      lockout: {
+        failedAttempts:
+          typeof parsed.lockout?.failedAttempts === 'number' ? parsed.lockout.failedAttempts : 0,
+        lockedUntilMs:
+          typeof parsed.lockout?.lockedUntilMs === 'number' ? parsed.lockout.lockedUntilMs : null,
       },
       vaultItems: parsed.vaultItems,
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_HISTORY_ITEMS) : [],

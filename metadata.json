@@ -1,6 +1,6 @@
 {
   "name": "DriftKey",
-  "description": "Randomized keypad lock screen with vertical position drift and a private local mini vault.",
+  "description": "Second-layer randomized keypad lock with auto-relock and PBKDF2 protection for a private local vault.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
